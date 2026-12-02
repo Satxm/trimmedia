@@ -15,9 +15,10 @@ sudo apt update -qq
 for pkg in curl jq binutils gawk xz-utils; do
     dpkg -s "$pkg" >/dev/null 2>&1 || sudo apt install -y -qq "$pkg"
 done
-if [ "$arch" = "arm64" ]; then
-    dpkg -s binutils-aarch64-linux-gnu >/dev/null 2>&1 || sudo apt install -y -qq binutils-aarch64-linux-gnu
-fi
+case "$arch" in
+    amd64) dpkg -s binutils-x86-64-linux-gnu >/dev/null 2>&1 || sudo apt install -y -qq binutils-x86-64-linux-gnu ;;
+    arm64) dpkg -s binutils-aarch64-linux-gnu >/dev/null 2>&1 || sudo apt install -y -qq binutils-aarch64-linux-gnu ;;
+esac
 
 cat > fakebroker.go <<'GOEOF'
 package main
@@ -338,14 +339,11 @@ GOEOF
 data=$(curl -sS "https://apiv2-liveupdate.fnnas.com/?platform=${platform}" | head -c -256 | jq -r '.packages[] | select(.packageName=="trim")')
 dlkey=$(echo "$data" | jq -r '.dlkey')
 url=$(echo "$data" | jq -r '.url')
-version=$(echo "$data" | jq -r '.version')
-description=$(echo "$data" | jq -r '.description')
 filename=$(basename "$url")
 
-bytes=$(printf '%s' "$dlkey" | base64 -d 2>/dev/null | od -An -tx1 | tr -s ' ' '\n' | sed '/^$/d')
-secret=$(printf '%s\n' "$bytes" | gawk '{for(i=1;i<=NF;i++) printf "%c", xor(strtonum("0x"$i), 94)}')
+secret=$(printf '%s' "$dlkey" | base64 -d 2>/dev/null | od -An -v -tx1 | tr -s ' ' '\n' | sed '/^$/d' | gawk '{for(i=1;i<=NF;i++) printf "%c", xor(strtonum("0x"$i), 94)}')
 path=$(sed -E 's#^[^/]*//[^/]*([^?]*)?.*$#\1#' <<< "$url")
-t=$(date +%s)
+t=$(date +%s) 
 
 sign=$(printf '%s' "${secret}${path}${t}" | md5sum | awk '{print $1}')
 url="${url}?sign=${sign}&t=${t}"
@@ -372,20 +370,20 @@ rm -rf debian-binary control.tar.xz data.tar.xz "$filename"
 
 case "$arch" in
   amd64)
-    objdump=(objdump -M intel)
-    range=0xad
-    pattern='(?:xor\s+esi,esi|mov\s+esi,0x\K[0-9a-f]+)'
+    objdump="x86_64-linux-gnu-objdump"
+    range=0xb0
+    pattern='(?:xor\s+%esi,%esi|mov\s+\$0x\K[0-9a-f]+(?=,%esi))'
     ;;
   arm64)
-    objdump=(aarch64-linux-gnu-objdump)
-    range=0x150
+    objdump="aarch64-linux-gnu-objdump"
+    range=0xdc
     pattern='mov\s+w1,\s*#0x\K[0-9a-f]+|mov\s+w1,\s*#\K[0-9]+'
     ;;
 esac
 
 addr="0x$($objdump -T "mediasrv/bin/mediasrv" | grep get_srv_version | awk '{print $1}' | sed 's/^0*//')"
 
-version=$("${objdump[@]}" -d --start-address="$addr" --stop-address=$((addr + range)) "mediasrv/bin/mediasrv" \
+version=$($objdump -d --start-address="$addr" --stop-address=$((addr + range)) "mediasrv/bin/mediasrv" \
   | grep -oP "$pattern" \
   | sed 's/^$/0/' \
   | awk '{printf "%s%d", (NR>1?".":""), strtonum("0x"$0)} END{print ""}')
