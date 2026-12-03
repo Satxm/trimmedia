@@ -431,7 +431,7 @@ trap shutdown SIGINT SIGTERM
 pid1=$!
 
 # start rpcbroker
-/usr/trim/bin/rpcbroker -u ${USER_NAME} -f ${MEDIA_DIRS} &
+/usr/trim/bin/rpcbroker -u "${USER_NAME}" -f "${MEDIA_DIRS}" &
 pid2=$!
 
 # init database
@@ -441,8 +441,8 @@ if [ ! -f /vol1/@appdata/trim.media/database/trimmedia.db ]; then
   sed "s/___USER_NAME___/${USER_NAME}/g" /var/apps/trim.media/media.sql | sqlite3 /vol1/@appdata/trim.media/database/trimmedia.db
 fi
 
-# change owner
-chown -R ${PUID}:${GUID} ${MEDIA_DIRS}
+# fix ownership
+chown -R "${PUID}:${GUID}" "${MEDIA_DIRS}"
 
 # start trim-media
 /var/apps/trim.media/target/trim-media --port=8005 \
@@ -483,14 +483,11 @@ command -v xz >/dev/null 2>&1 || apt install -y xz-utils
 data=$(curl -sS "https://apiv2-liveupdate.fnnas.com/?platform=arm" | head -c -256 | jq -r '.packages[] | select(.packageName=="trim")')
 dlkey=$(echo "$data" | jq -r '.dlkey')
 url=$(echo "$data" | jq -r '.url')
-version=$(echo "$data" | jq -r '.version')
-description=$(echo "$data" | jq -r '.description')
-filename=$(basename $url)
-t=$(date +%s)
+filename=$(basename "$url")
 
-bytes=$(printf '%s' "$dlkey" | base64 -d 2>/dev/null | od -An -tx1 | tr -s ' ' '\n' | sed '/^$/d')
-secret=$(printf '%s\n' "$bytes" | gawk '{for(i=1;i<=NF;i++) printf "%c", xor(strtonum("0x"$i), 94)}')
+secret=$(printf '%s' "$dlkey" | base64 -d 2>/dev/null | od -An -v -tx1 | tr -s ' ' '\n' | sed '/^$/d' | gawk '{for(i=1;i<=NF;i++) printf "%c", xor(strtonum("0x"$i), 94)}')
 path=$(sed -E 's#^[^/]*//[^/]*([^?]*)?.*$#\1#' <<< "$url")
+t=$(date +%s)
 
 sign=$(printf '%s' "${secret}${path}${t}" | md5sum | awk '{print $1}')
 url="${url}?sign=${sign}&t=${t}"
@@ -500,7 +497,7 @@ curl -fL -C - -R -O "$url"
 ar x "$filename"
 mkdir -p mediasrv mediasrv/etc
 
-tar -C mediasrv -xvf data.tar.xz \
+tar -C mediasrv -xf data.tar.xz \
  ./usr/trim/bin/mediasrv \
  ./usr/trim/lib/mediasrv \
  ./usr/trim/lib/libhwinfo.so \
@@ -513,25 +510,20 @@ tar -C mediasrv -xvf data.tar.xz \
  ./usr/trim/lib/libppjson.so \
  --strip-components=3
 
-curl -O https://dl.google.com/go/go1.26.8.linux-arm64.tar.gz
-tar -xvf go1.26.8.linux-arm64.tar.gz
-PATH=$PWD/go/bin:$PATH
+curl -O https://dl.google.com/go/go1.27.1.linux-amd64.tar.gz
+tar -xvf go1.27.1.linux-amd64.tar.gz
+export PATH=$PWD/go/bin:$PATH
 go env -w GOPROXY=https://goproxy.cn,direct
 go env -w GOSUMDB=sum.golang.org
 go mod init fakebroker
 go get golang.org/x/sys@v0.48.0
-CGO_ENABLED=0
-GOOS=linux
-GOARCH=arm64
-go build -trimpath -ldflags="-s -w -buildid=" -o mediasrv/bin/rpcbroker fakebroker.go
+CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -ldflags="-s -w -buildid=" -o mediasrv/bin/rpcbroker fakebroker.go
 
 touch -m -d "@1785140947" mediasrv/bin/rpcbroker
 
 find mediasrv -type d | while read dir; do
   newest=$(find "$dir" -maxdepth 1 -type f -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n1 | cut -d' ' -f2-)
-  if [ -n "$newest" ]; then
-    touch -m -r "$newest" "$dir"
-  fi
+  [ -n "$newest" ] && touch -m -r "$newest" "$dir"
 done
 
 touch -m -r "$(find mediasrv -type f -printf '%T@ %p\n' | sort -rn | head -n1 | cut -d' ' -f2-)" mediasrv/etc
@@ -550,22 +542,40 @@ command -v openssl >/dev/null 2>&1 || apt install -y openssl
 appname="trim.media"
 
 headers=(
-  -H "Trim-Kernel: 6.18.18.c1032-trim-1032"
+  -H "Trim-Kernel: 6.18.18.c1126-trim-1126"
   -H "Trim-Language: zh-CN"
-  -H "Trim-Machine-Id: 601e3a4be3354fc3aa7ecadbae2e0b1cd329fd02"
-  -H "Trim-Os-Version: 1.2.0604"
+  -H "Trim-Machine-Id: ceea7576f0a64a6bba89e8fe50898af9801e1457"
+  -H "Trim-Os-Version: 1.2.0800"
   -H "Trim-Platform: arm"
   -H "Content-Type: application/json"
 )
 
-detailbody="{\"appName\":\"$appname\"}"
-detail=$(curl -sS "${headers[@]}" -X GET -d "$detailbody" "https://aps.fnnas.com/api/v1/app/detail")
+secret="Pn2u9sYpBC77RZtLcRxYoCm8DBQpuj" #后端 (IsFrontend=false) "NDzZTVxnRKP8Z0jXg1VAMonaG8akvh" #前端 (IsFrontend=true)
+apikey="0D072448-9FCF-4227-9584-1BA3BD83DB83"
+auth="14ecf37e-601e-4735-8726-94806e80ac49"
+nonce=$((RANDOM % 900000 + 100000))
+ts=$(date +%s%3N)
+
+detailbody=$(jq -nc --arg name "$appname" '{appName: $name}')
+detailpath="/api/v1/app/detail"
+detailparam="d41d8cd98f00b204e9800998ecf8427e"
+detailinner="${secret}_${detailpath}_${nonce}_${ts}_${detailparam}_${apikey}"
+detailsign=$(echo -n "$detailinner" | md5sum | cut -d' ' -f1)
+detailauthx="nonce=${nonce}&timestamp=${ts}&sign=${detailsign}"
+
+detail=$(curl -sS "${headers[@]}" -H "Authx: ${detailauthx}" -X GET -d "$detailbody" "https://aps.fnnas.com/api/v1/app/detail")
 
 version=$(echo "$detail" | jq -r '.data.lastVersion')
 appid=$(echo "$detail" | jq -r '.data.appId')
 
-applynody='{"appId":'"$appid"',"version":"'"$version"'","auth":"'"031c4865-b193-44c0-bfa6-a20d2994ea20"'"}'
-apply=$(curl -sS "${headers[@]}" -X POST -d "$applynody" "https://aps.fnnas.com/api/v1/app/apply")
+applybody=$(jq -nc --argjson id "$appid" --arg ver "$version" --arg auth "$auth" '{appId: $id, version: $ver, auth: $auth}')
+applypath="/api/v1/app/apply"
+applyparam=$(echo -n "$applybody" | md5sum | cut -d' ' -f1)
+applyinner="${secret}_${applypath}_${nonce}_${ts}_${applyparam}_${apikey}"
+applysign=$(echo -n "$applyinner" | md5sum | cut -d' ' -f1)
+applyauthx="nonce=${nonce}&timestamp=${ts}&sign=${applysign}"
+
+apply=$(curl -sS "${headers[@]}" -H "Authx: ${applyauthx}" -X POST -d "$applybody" "https://aps.fnnas.com/api/v1/app/apply")
 
 url=$(echo "$apply" | jq -r '.data.downloadLink')
 md5=$(echo "$apply" | jq -r '.data.checkSum')
@@ -580,17 +590,19 @@ input="${appname}${sep}${version}${sep}${encrypt}${sep}trimAppCenter"
 key=$(printf '%s' "$input" | openssl dgst -sha256 -r | cut -d' ' -f1)
 iv="${key:0:32}"
 
-openssl enc -aes-256-cfb -d -K "$key" -iv "$iv" -in "$filename" -out "${appname}_${version}_decrypt.tar" -nosalt
-dd if=/dev/zero of="${appname}_${version}_decrypt.tar" bs=512 count=4 oflag=append conv=notrunc
+decrypted="${appname}_${version}_${arch}_decrypt.tar"
+
+openssl enc -aes-256-cfb -d -K "$key" -iv "$iv" -in "$filename" -out "$decrypted" -nosalt
+dd if=/dev/zero of="$decrypted" bs=512 count=4 oflag=append conv=notrunc
 
 mkdir -p "${appname}" "${appname}/target"
-tar -C "${appname}" -xvf "${appname}_${version}_decrypt.tar" --exclude="app.tgz"
-tar -xvf "${appname}_${version}_decrypt.tar" "app.tgz"
-tar -C "${appname}/target" -xvf "app.tgz"
+tar -C "${appname}" -xf "$decrypted" --exclude="app.tgz"
+tar -xf "$decrypted" "app.tgz"
+tar -C "${appname}/target" -xf "app.tgz"
 
 mv start.sh media.sql "${appname}/"
 
-touch -m -r "$(find trim.media -maxdepth 1 -printf '%T@ %p\n' | sort -rn | head -n1 | cut -d' ' -f2-)" trim.media
+touch -m -r "$(find ${appname} -maxdepth 1 -mindepth 1 -printf '%T@ %p\n' | sort -rn | head -n1 | cut -d' ' -f2-)" "${appname}"
 
 EOF
 

@@ -1,6 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 
+if [[ $EUID -ne 0 ]]; then
+  echo "Need root , Usage: sudo bash $0 $*"
+  exit 1
+fi
+
 arch="${1:-amd64}"
 
 case "$arch" in

@@ -1,6 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 
+if [[ $EUID -ne 0 ]]; then
+  echo "Need root , Usage: sudo bash $0 $*"
+  exit 1
+fi
+
 arch="${1:-amd64}"
 
 case "$arch" in
@@ -12,13 +17,13 @@ esac
 echo "Building for platform: $arch"
 
 sudo apt update -qq
-for pkg in curl jq binutils gawk xz-utils; do
-    dpkg -s "$pkg" >/dev/null 2>&1 || sudo apt install -y -qq "$pkg"
-done
 case "$arch" in
     amd64) dpkg -s binutils-x86-64-linux-gnu >/dev/null 2>&1 || sudo apt install -y -qq binutils-x86-64-linux-gnu ;;
     arm64) dpkg -s binutils-aarch64-linux-gnu >/dev/null 2>&1 || sudo apt install -y -qq binutils-aarch64-linux-gnu ;;
 esac
+for pkg in curl binutils jq gawk xz-utils; do
+    dpkg -s "$pkg" >/dev/null 2>&1 || sudo apt install -y -qq "$pkg"
+done
 
 cat > fakebroker.go <<'GOEOF'
 package main
@@ -343,7 +348,7 @@ filename=$(basename "$url")
 
 secret=$(printf '%s' "$dlkey" | base64 -d 2>/dev/null | od -An -v -tx1 | tr -s ' ' '\n' | sed '/^$/d' | gawk '{for(i=1;i<=NF;i++) printf "%c", xor(strtonum("0x"$i), 94)}')
 path=$(sed -E 's#^[^/]*//[^/]*([^?]*)?.*$#\1#' <<< "$url")
-t=$(date +%s) 
+t=$(date +%s)
 
 sign=$(printf '%s' "${secret}${path}${t}" | md5sum | awk '{print $1}')
 url="${url}?sign=${sign}&t=${t}"
