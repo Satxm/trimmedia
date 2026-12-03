@@ -6,23 +6,9 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-arch="${1:-amd64}"
-
-case "$arch" in
-    amd64) platform="x86" ;;
-    arm64) platform="arm" ;;
-    *) echo "Usage: $0 {amd64|arm64}" >&2; exit 1 ;;
-esac
-
-echo "Building for platform: $arch"
-
-sudo apt update -qq
-case "$arch" in
-    amd64) dpkg -s binutils-x86-64-linux-gnu >/dev/null 2>&1 || sudo apt install -y -qq binutils-x86-64-linux-gnu ;;
-    arm64) dpkg -s binutils-aarch64-linux-gnu >/dev/null 2>&1 || sudo apt install -y -qq binutils-aarch64-linux-gnu ;;
-esac
-for pkg in curl binutils jq gawk xz-utils; do
-    dpkg -s "$pkg" >/dev/null 2>&1 || sudo apt install -y -qq "$pkg"
+sudo apt-get update -qq
+for pkg in curl binutils-x86-64-linux-gnu binutils-aarch64-linux-gnu binutils jq gawk xz-utils; do
+    dpkg -s "$pkg" >/dev/null 2>&1 || sudo apt-get install -y -qq "$pkg"
 done
 
 cat > fakebroker.go <<'GOEOF'
@@ -341,6 +327,16 @@ func main() {
 
 GOEOF
 
+arch="${1:-amd64}"
+
+case "$arch" in
+    amd64) platform="x86" ;;
+    arm64) platform="arm" ;;
+    *) echo "Usage: $0 {amd64|arm64}" >&2; exit 1 ;;
+esac
+
+echo "Building for platform: $arch"
+
 data=$(curl -sS "https://apiv2-liveupdate.fnnas.com/?platform=${platform}" | head -c -256 | jq -r '.packages[] | select(.packageName=="trim")')
 dlkey=$(echo "$data" | jq -r '.dlkey')
 url=$(echo "$data" | jq -r '.url')
@@ -393,7 +389,7 @@ version=$($objdump -d --start-address="$addr" --stop-address=$((addr + range)) "
   | sed 's/^$/0/' \
   | awk '{printf "%s%d", (NR>1?".":""), strtonum("0x"$0)} END{print ""}')
 
-echo mediasrv version is $version
+echo -e "mediasrv version is \033[32m$version\033[0m"
 
 MIN_GO_VER="1.27.1"
 SYS_GO_VER=$(go version 2>/dev/null | grep -oP 'go\K[0-9]+\.[0-9]+(\.[0-9]+)?' || echo "")
@@ -425,7 +421,7 @@ if [ "$barch" != "$expect" ]; then
   exit 1
 fi
 
-echo buildid executable $expect bin file
+echo -e "buildid executable \033[32m$barch\033[0m bin file"
 
 find mediasrv -type d | while read dir; do
   newest=$(find "$dir" -maxdepth 1 -type f -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n1 | cut -d' ' -f2-)
@@ -439,7 +435,9 @@ output="mediasrv-${arch}.tgz"
 tar --sort=name --owner=0 --group=0 --numeric-owner -C mediasrv -czf "$output" .
 touch -m -r mediasrv "$output"
 
-ls -lh "$output"
-sha256sum "$output"
+paste -d'  ' \
+  <(sha256sum "$output" | awk '{printf "\033[36m%s\033[0m", $1}') \
+  <(ls -lh --time-style="+%Y/%m/%d %H:%M" "$output" | awk '{printf \
+  "\033[32m%s\033[0m \033[33m%-5s\033[0m \033[36m%s %s\033[0m", $(NF), $5, $6, $7}')
 
 rm -rf mediasrv go* fakebroker.go

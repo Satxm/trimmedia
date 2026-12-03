@@ -6,19 +6,9 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-arch="${1:-amd64}"
-
-case "$arch" in
-    amd64) platform="x86" ;;
-    arm64) platform="arm" ;;
-    *) echo "Usage: $0 {amd64|arm64}" >&2; exit 1 ;;
-esac
-
-echo "Building for platform: $arch"
-
-sudo apt update -qq
+sudo apt-get update -qq
 for pkg in curl jq openssl coreutils tar; do
-    dpkg -s "$pkg" >/dev/null 2>&1 || sudo apt install -y -qq "$pkg"
+    dpkg -s "$pkg" >/dev/null 2>&1 || sudo apt-get install -y -qq "$pkg"
 done
 
 cat > media.sql <<"SQLEOF" && touch -m -d "@1790427542" media.sql
@@ -173,6 +163,16 @@ exit $exit_code
 
 STARTEOF
 
+arch="${1:-amd64}"
+
+case "$arch" in
+    amd64) platform="x86" ;;
+    arm64) platform="arm" ;;
+    *) echo "Usage: $0 {amd64|arm64}" >&2; exit 1 ;;
+esac
+
+echo "Building for platform: \033[32m$arch\033[0m"
+
 appname="trim.media"
 
 headers=(
@@ -201,6 +201,8 @@ detail=$(curl -sS "${headers[@]}" -H "Authx: ${detailauthx}" -X GET -d "$detailb
 
 version=$(echo "$detail" | jq -r '.data.lastVersion')
 appid=$(echo "$detail" | jq -r '.data.appId')
+
+echo -e "\033[32m$appname\033[0m version is \033[32m$version\033[0m"
 
 applybody=$(jq -nc --argjson id "$appid" --arg ver "$version" --arg auth "$auth" '{appId: $id, version: $ver, auth: $auth}')
 applypath="/api/v1/app/apply"
@@ -244,7 +246,9 @@ output="${appname}-${arch}.tgz"
 tar --sort=name --owner=0 --group=0 --numeric-owner -C "${appname}" -czf "$output" .
 touch -m -r "${appname}" "$output"
 
-ls -lh "$output"
-sha256sum "$output"
+paste -d'  ' \
+  <(sha256sum "$output" | awk '{printf "\033[36m%s\033[0m", $1}') \
+  <(ls -lh --time-style="+%Y/%m/%d %H:%M" "$output" | awk '{printf \
+  "\033[32m%s\033[0m \033[33m%-5s\033[0m \033[36m%s %s\033[0m", $(NF), $5, $6, $7}')
 
 rm -rf "$appname" "$filename" "$decrypted" app.tgz
