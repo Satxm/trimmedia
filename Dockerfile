@@ -1,6 +1,7 @@
-FROM --platform=linux/amd64 debian:bookworm-slim AS builder
+FROM --platform=$BUILDPLATFORM debian:bookworm AS builder
 
 ARG TARGETARCH
+ARG BUILDARCH
 
 RUN cat > fakebroker.go <<'EOF'
 package main
@@ -511,8 +512,8 @@ tar -C mediasrv -xf data.tar.xz \
  ./usr/trim/lib/libppjson.so \
  --strip-components=3
 
-curl -O https://dl.google.com/go/go1.27.1.linux-amd64.tar.gz
-tar -xvf go1.27.1.linux-amd64.tar.gz
+curl -O "https://dl.google.com/go/go1.27.1.linux-${BUILDARCH}.tar.gz"
+tar -xf "go1.27.1.linux-${BUILDARCH}.tar.gz"
 export PATH=$PWD/go/bin:$PATH
 go env -w GOPROXY=https://goproxy.cn,direct
 go env -w GOSUMDB=sum.golang.org
@@ -596,7 +597,6 @@ decrypted="${appname}_${version}_${TARGETARCH}_decrypt.tar"
 
 openssl enc -aes-256-cfb -d -K "$key" -iv "$iv" -in "$filename" -out "$decrypted" -nosalt
 dd if=/dev/zero of="$decrypted" bs=512 count=4 oflag=append conv=notrunc
-touch -m -r "$filename" "$decrypted"
 
 mkdir -p "${appname}" "${appname}/target"
 tar -C "${appname}" -xf "$decrypted" --exclude="app.tgz"

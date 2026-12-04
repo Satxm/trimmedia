@@ -1,4 +1,4 @@
-FROM debian:bookworm AS builder
+FROM --platform=$BUILDPLATFORM debian:bookworm AS builder
 
 RUN cat > fakebroker.go <<'EOF'
 package main
@@ -474,12 +474,6 @@ RUN cat > mediasrv.sh <<'EOF' && chmod +x mediasrv.sh && /bin/bash mediasrv.sh
 #!/bin/bash
 set -eux
 
-command -v curl >/dev/null 2>&1 || apt install -y curl
-command -v jq >/dev/null 2>&1 || apt install -y jq
-command -v ar >/dev/null 2>&1 || apt install -y binutils
-command -v gawk >/dev/null 2>&1 || apt install -y gawk
-command -v xz >/dev/null 2>&1 || apt install -y xz-utils
-
 data=$(curl -sS "https://apiv2-liveupdate.fnnas.com/?platform=x86" | head -c -256 | jq -r '.packages[] | select(.packageName=="trim")')
 dlkey=$(echo "$data" | jq -r '.dlkey')
 url=$(echo "$data" | jq -r '.url')
@@ -510,8 +504,8 @@ tar -C mediasrv -xf data.tar.xz \
  ./usr/trim/lib/libppjson.so \
  --strip-components=3
 
-curl -O https://dl.google.com/go/go1.27.1.linux-amd64.tar.gz
-tar -xvf go1.27.1.linux-amd64.tar.gz
+curl -O "https://dl.google.com/go/go1.27.1.linux-amd64.tar.gz"
+tar -xf "go1.27.1.linux-amd64.tar.gz"
 export PATH=$PWD/go/bin:$PATH
 go env -w GOPROXY=https://goproxy.cn,direct
 go env -w GOSUMDB=sum.golang.org
@@ -534,10 +528,6 @@ EOF
 RUN cat > trim-media.sh <<'EOF' && chmod +x trim-media.sh && /bin/bash trim-media.sh
 #!/bin/bash
 set -eux
-
-command -v curl >/dev/null 2>&1 || apt install -y curl
-command -v jq >/dev/null 2>&1 || apt install -y jq
-command -v openssl >/dev/null 2>&1 || apt install -y openssl
 
 appname="trim.media"
 
@@ -590,7 +580,7 @@ input="${appname}${sep}${version}${sep}${encrypt}${sep}trimAppCenter"
 key=$(printf '%s' "$input" | openssl dgst -sha256 -r | cut -d' ' -f1)
 iv="${key:0:32}"
 
-decrypted="${appname}_${version}_${arch}_decrypt.tar"
+decrypted="${appname}_${version}_amd64_decrypt.tar"
 
 openssl enc -aes-256-cfb -d -K "$key" -iv "$iv" -in "$filename" -out "$decrypted" -nosalt
 dd if=/dev/zero of="$decrypted" bs=512 count=4 oflag=append conv=notrunc

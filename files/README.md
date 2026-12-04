@@ -99,12 +99,14 @@ docker pull satxm/trimmedia:latest # docker hub
 docker run --privileged --rm tonistiigi/binfmt --install arm64
 docker build --platform linux/amd64 --no-cache -t trimmedia:amd64 .
 docker build --platform linux/arm64 --no-cache -t trimmedia:arm64 .
-docker build --platform linux/amd64,linux/arm64 --no-cache -t trimmedia:latest --load .
+docker build --platform linux/amd64,linux/arm64 -t trimmedia:latest .
 ```
 
 ### 准备文件：
 
-从已安装影视应用的飞牛系统中拷贝并打包以下文件：
+使用 `mediasrv.sh` 和 `trim-media.sh` 创建所需文件。**推荐**
+
+或从已安装影视应用的飞牛系统中拷贝并打包以下文件：
 
 - 创建临时文件夹 `mediasrv` ，并拷贝以下文件：
 
