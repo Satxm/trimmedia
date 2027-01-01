@@ -18,16 +18,6 @@ pid1=$!
 /usr/trim/bin/rpcbroker -u "${USER_NAME}" -f "${MEDIA_DIRS}" &
 pid2=$!
 
-# init database
-if [ ! -f /vol1/@appdata/trim.media/database/trimmedia.db ]; then
-  # make sure folder exists
-  mkdir -p /vol1/@appdata/trim.media/database
-  sed "s/___USER_NAME___/${USER_NAME}/g" /var/apps/trim.media/media.sql | sqlite3 /vol1/@appdata/trim.media/database/trimmedia.db
-fi
-
-# fix ownership
-chown -R "${PUID}:${GUID}" "${MEDIA_DIRS}"
-
 # start trim-media
 /var/apps/trim.media/target/trim-media --port=8005 \
   --root=/vol1/@appdata/trim.media \
@@ -38,6 +28,31 @@ chown -R "${PUID}:${GUID}" "${MEDIA_DIRS}"
   --log-dir=/var/apps/trim.media/logs \
   --log-level=${LOG_LEVEL} &
 pid3=$!
+
+# init database
+while true; do
+    sleep 2
+    out=$(sqlite3 "/vol1/@appdata/trim.media/database/trimmedia.db" "SELECT COUNT(*) FROM media_server;" 2>/dev/null)
+    if [ $? -ne 0 ]; then
+        continue
+    fi
+
+    count=$(echo "$out" | tr -d '[:space:]')
+    if [ "$count" != "0" ]; then
+        break
+    fi
+
+    out=$(sed "s/___USER_NAME___/${USER_NAME}/g" /var/apps/trim.media/media.sql | sqlite3 /vol1/@appdata/trim.media/database/trimmedia.db 2>&1)
+    if [ $? -ne 0 ]; then
+        continue
+    fi
+
+    echo "database init success."
+done
+
+# fix ownership
+IFS=':' read -ra DIRS <<< "$MEDIA_DIRS"
+chown -R "${PUID}:${GUID}" "${DIRS[@]}"
 
 tail -vF /var/apps/trim.media/logs/trim-media.log &
 wait -n $pid1 $pid2 $pid3
