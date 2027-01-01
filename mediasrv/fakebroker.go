@@ -2,6 +2,7 @@ package main
 
 import (
   "bytes"
+  "context"
   "encoding/binary"
   "encoding/json"
   "flag"
@@ -11,15 +12,19 @@ import (
   "net"
   "net/http"
   "os"
+  "os/signal"
   "path"
   "path/filepath"
   "strings"
+  "syscall"
+
   "golang.org/x/sys/unix"
 )
 
 const (
   appCenterAddr  = "/run/com.trim.app.center.sock"
   brokerAddr     = "/run/trim_app_cgi/rpcbroker"
+  socketPath     = "/var/run/trim_open_gateway_apiscope.socket"
   defaultToken   = "reserved"
   magicNumber    = "CPRT" // magic number for rpc protocol
   headerSize     = 80
@@ -83,31 +88,17 @@ var (
   authPathResp      []byte
   appAuthorizedDirs []AppAuthorizedDir
   marshaledUserId   = json.RawMessage(`{"uid": 1000}`)
-  marshaledVolsInfo json.RawMessage
 
   services = []Service{
     {Id: "com.trim.main", Name: "TRIM Service", Uds: brokerAddr, Token: defaultToken, Type: 1},
     {Id: "com.trim.sysinfo", Name: "System Info Provider Service", Uds: brokerAddr, Token: defaultToken},
     {Id: "com.trim.filestor", Name: "File Storage Service", Uds: brokerAddr, Token: defaultToken},
+    {Id: "com.trim.extdev", Name: "TRIM External Device Manger Service", Uds: brokerAddr, Token: defaultToken},
     {Id: "com.trim.usersrv", Name: "User Service", Uds: brokerAddr, Token: defaultToken},
+    {Id: "com.trim.imagesrv", Name: "Imagesrv Service", Uds: brokerAddr, Token: defaultToken},
+    {Id: "com.trim.network", Name: "Network Service", Uds: brokerAddr, Token: defaultToken},
   }
 )
-
-func GetAvailableSpace(pathStr string) (uint64, error) {
-  absPath, err := filepath.Abs(pathStr)
-  if err != nil {
-    return 0, fmt.Errorf("failed to get absolute path: %w", err)
-  }
-  absPath, err = filepath.EvalSymlinks(absPath)
-  if err != nil {
-    return 0, fmt.Errorf("failed to resolve symbolic link: %w", err)
-  }
-  var stat unix.Statfs_t
-  if err := unix.Statfs(pathStr, &stat); err != nil {
-    return 0, fmt.Errorf("statfs call failed: %w", err)
-  }
-  return stat.Bavail * uint64(stat.Bsize), nil
-}
 
 func init() {
   flag.StringVar(&username, "u", "admin", "user name")
@@ -129,26 +120,42 @@ func init() {
   authPathResp, _ = json.Marshal(map[string]any{"code": 0, "msg": "", "data": map[string][]AuthPath{"list": authPaths}})
 }
 
-  func getLatestVolsInfo() json.RawMessage {
-    var availableSize uint64 = 137438953472 // 默认兜底值 (128 GB)
+func getLatestVolsInfo() json.RawMessage {
+  var availableSize uint64 = 137438953472 // 默认兜底值 (128 GB)
 
-    splited := strings.Split(folders, ":")
-    for _, v := range splited {
-      if strings.TrimSpace(v) == "" {
-        continue
-      }
-      size, err := GetAvailableSpace(v)
-      if err == nil {
-        availableSize = size
-        break
-      }
+  splited := strings.Split(folders, ":")
+  for _, v := range splited {
+    if strings.TrimSpace(v) == "" {
+      continue
     }
-
-    return json.RawMessage(fmt.Sprintf(
-      `{"vols":[{"index":1,"state":0,"sysname":"dm-0","uuid":"trim_00000000_1111_2222_3333_444444444444-0","size":%d,"used":0,"voltype":61267}],"count":1}`,
-      availableSize,
-    ))
+    size, err := getAvailableSpace(v)
+    if err == nil {
+      availableSize = size
+      break
+    }
   }
+
+  return json.RawMessage(fmt.Sprintf(
+    `{"vols":[{"index":1,"state":0,"sysname":"dm-0","uuid":"trim_00000000_1111_2222_3333_444444444444-0","size":%d,"used":0,"voltype":61267}],"count":1}`,
+    availableSize,
+  ))
+}
+
+func getAvailableSpace(pathStr string) (uint64, error) {
+  absPath, err := filepath.Abs(pathStr)
+  if err != nil {
+    return 0, fmt.Errorf("failed to get absolute path: %w", err)
+  }
+  absPath, err = filepath.EvalSymlinks(absPath)
+  if err != nil {
+    return 0, fmt.Errorf("failed to resolve symbolic link: %w", err)
+  }
+  var stat unix.Statfs_t
+  if err := unix.Statfs(absPath, &stat); err != nil {
+    return 0, fmt.Errorf("statfs call failed: %w", err)
+  }
+  return stat.Bavail * uint64(stat.Bsize), nil
+}
 
 func NewResp(req *Request, data any) BaseResp {
   return BaseResp{ReqId: req.Data.ReqId, Req: req.Data.Req, Data: data, Result: "succ", Rev: "0.1"}
@@ -160,41 +167,32 @@ func NewErrorResp(req *Request) BaseResp {
 
 func readHeader(conn net.Conn) ([]byte, error) {
   header := make([]byte, headerSize)
-  _, err := io.ReadFull(conn, header)
-  if err != nil {
+  if _, err := io.ReadFull(conn, header); err != nil {
     return nil, err
   }
-
   if !bytes.Equal(header[:4], []byte(magicNumber)) {
     return nil, fmt.Errorf("invalid magic number: %x", header[:4])
   }
-
   return header, nil
 }
 
 func parseRequest(conn net.Conn) (*Request, error) {
   header, err := readHeader(conn)
   if err != nil {
-    log.Printf("read header error from %s: %v\n", conn.RemoteAddr(), err)
     return nil, err
   }
 
   plLen := getPayloadLength(header)
   payload, err := readPayload(conn, plLen)
   if err != nil {
-    log.Println("header:", string(header))
-    log.Printf("read payload error from %s: %v\n", conn.RemoteAddr(), err)
-    log.Println("payload:", string(payload))
-    return nil, err
+    return nil, fmt.Errorf("read payload failed (header=%x): %w", header, err)
   }
 
   var req Request
   if err := json.Unmarshal(payload, &req); err != nil {
-    log.Println(string(payload))
-    return nil, fmt.Errorf("unmarshal payload failed: %w", err)
+    return nil, fmt.Errorf("unmarshal payload failed: %w (payload=%s)", err, payload)
   }
 
-  log.Println("request:", string(payload))
   req.Header = header
   return &req, nil
 }
@@ -231,7 +229,7 @@ func processRequest(req *Request) BaseResp {
     return NewResp(req, appAuthorizedDirs)
 
   case "com.trim.sysinfo.getAllVolsInfo":
-    return NewResp(req, getLatestVolsInfo()) 
+    return NewResp(req, getLatestVolsInfo())
 
   default:
     log.Println("unknown req:", req.Data.Req)
@@ -263,31 +261,79 @@ func handleConnection(conn net.Conn) {
   }
 }
 
+func gateway_apiscope() {
+  paths := []string{}
+  for _, p := range strings.Split(folders, ":") {
+    if strings.TrimSpace(p) != "" {
+      paths = append(paths, p)
+    }
+  }
+  respObj := map[string]any{
+    "code": 0, "msg": "",
+    "data": map[string]any{"paths": paths},
+  }
+  respBody, _ := json.Marshal(respObj)
+
+  os.Remove(socketPath)
+  l, err := net.Listen("unix", socketPath)
+  if err != nil {
+    log.Fatalf("listen %s: %v", socketPath, err)
+  }
+  log.Printf("apiscope listening on %s, paths=%v", socketPath, paths)
+
+  mux := http.NewServeMux()
+  mux.HandleFunc("/api/v1/trimapp", func(w http.ResponseWriter, r *http.Request) {
+    body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+    var req struct {
+      ReqID string `json:"reqId"`
+      Req   string `json:"req"`
+    }
+    _ = json.Unmarshal(body, &req)
+    w.Header().Set("Content-Type", "application/json")
+    if req.Req != "trim.file.getSharedAccessibleFolders" {
+      w.Write([]byte(`{"reqId":"` + req.ReqID + `","code":200001,"msg":"unsupported req","data":null}`))
+      return
+    }
+    out := map[string]any{"reqId": req.ReqID, "code": 0, "msg": ""}
+    var data map[string]any
+    _ = json.Unmarshal(respBody, &data)
+    out["data"] = data["data"]
+    b, _ := json.Marshal(out)
+    w.Write(b)
+  })
+  log.Fatal(http.Serve(l, mux))
+}
+
 func main() {
   log.SetFlags(log.LstdFlags | log.Lshortfile)
-  logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
-  if err != nil {
-    log.Fatalf("cannot open log file: %s: %v", logPath, err)
+  if logPath != "" {
+    if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666); err == nil {
+      defer f.Close()
+      log.SetOutput(f)
+    }
   }
-  defer logFile.Close()
-  log.SetOutput(logFile)
+
+  ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+  defer stop()
 
   // start auth http server
   os.RemoveAll(appCenterAddr)
   al, err := net.Listen("unix", appCenterAddr)
   if err != nil {
-    log.Fatalf("cannot listen http unix: %v", err)
+    log.Fatalf("listen app center %s failed: %v", appCenterAddr, err)
   }
   defer al.Close()
+
+  go func() {
+    log.Println("app center serve:", http.Serve(al, nil))
+  }()
 
   http.HandleFunc("/rpc/v1/sysconfig/app/auth-path", func(w http.ResponseWriter, r *http.Request) {
     w.Header().Set("Content-Type", "application/json")
     w.Write(authPathResp)
   })
 
-  go func() {
-    log.Println("app center serve:", http.Serve(al, nil))
-  }()
+  go gateway_apiscope()
 
   // start rpc broker
   os.Remove(brokerAddr)
@@ -301,9 +347,20 @@ func main() {
 
   log.Printf("rpc broker listening on %s\n", brokerAddr)
 
+  go func() {
+    <-ctx.Done()
+    log.Println("shutdown signal received, closing listeners")
+    listener.Close()
+    al.Close()
+  }()
+
   for {
     conn, err := listener.Accept()
     if err != nil {
+      if ctx.Err() != nil {
+        log.Println("rpc broker stopped")
+        return
+      }
       log.Printf("accept error: %v\n", err)
       continue
     }
