@@ -601,9 +601,9 @@ RUN apt update && \
     apt install -y --no-install-recommends \
         ca-certificates clinfo openssl sqlite3 ffmpeg \
         libaacs0 libass9 libbdplus0 libbluray2 libdrm2 libegl1 \
-        libegl1 libgles2 libjemalloc2 libmp3lame0 libopenmpt0 \
-        libopus0 libpci3 libsoxr0 libtcmalloc-minimal4 libtheora0 \
-        libva2 libva-drm2 libvorbisenc2 libvpx7 libwebp7 libwebpmux3 \
+        libgles2 libjemalloc2 libmp3lame0 libopenmpt0 libopus0 \
+        libpci3 libsoxr0 libtcmalloc-minimal4 libtheora0 libva2 \
+        libva-drm2 libvorbisenc2 libvpx7 libwebp7 libwebpmux3 \
         libx264-164 libx265-199 libzmq5 libzvbi0 mesa-opencl-icd \
         mesa-va-drivers ocl-icd-libopencl1 va-driver-all intel-opencl-icd && \
     apt clean && \
